@@ -1,9 +1,53 @@
 import os
+import requests
 from flask import Flask, render_template, request, redirect, url_for, flash
-import libsql
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "cambiar-esta-clave-en-render")
+
+
+class ConexionTurso:
+    """Conexión a Turso usando su API HTTP."""
+
+    def __init__(self, url, token):
+        self.url = url.strip().replace("libsql://", "https://").rstrip("/") + "/v2/pipeline"
+        self.headers = {"Authorization": "Bearer " + token.strip()}
+        self.filas = []
+
+    def execute(self, sql, parametros=()):
+        args = []
+        for valor in parametros:
+            if isinstance(valor, float):
+                args.append({"type": "float", "value": valor})
+            else:
+                args.append({"type": "text", "value": str(valor)})
+
+        datos = {"requests": [
+            {"type": "execute", "stmt": {"sql": sql, "args": args}},
+            {"type": "close"},
+        ]}
+        respuesta = requests.post(self.url, json=datos, headers=self.headers, timeout=15)
+        respuesta.raise_for_status()
+
+        primero = respuesta.json()["results"][0]
+        if primero["type"] == "error":
+            raise RuntimeError(primero["error"]["message"])
+
+        # Las columnas REAL llegan como número y las de texto como texto
+        self.filas = [
+            [celda.get("value") for celda in fila]
+            for fila in primero["response"]["result"]["rows"]
+        ]
+        return self
+
+    def fetchall(self):
+        return self.filas
+
+    def commit(self):
+        pass  # Turso guarda cada cambio automáticamente
+
+    def close(self):
+        pass
 
 
 def conectar():
@@ -16,7 +60,7 @@ def conectar():
             "Faltan TURSO_DATABASE_URL o TURSO_AUTH_TOKEN en las variables de entorno."
         )
 
-    return libsql.connect(database_url, auth_token=auth_token)
+    return ConexionTurso(database_url, auth_token)
 
 
 def crear_tabla():
@@ -133,7 +177,7 @@ def index():
 
         except ValueError as exc:
             error = str(exc)
-        except Exception as exc:
+        except Exception:
             app.logger.exception("No se pudo guardar el estudiante")
             error = "No se pudo guardar en la base de datos. Revise la configuración de Turso y los Logs de Render."
 
